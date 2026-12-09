@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+.tooling/
+.reelresearch/
+.reelresearch-config.json
+__pycache__/
+*.egg-info/
+build/
+dist/
+*.mp4
+*.m4v
+*.mov
+*.flac
+*.wav
+cookies*.txt
