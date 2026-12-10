@@ -4,6 +4,7 @@
 .venv/
 .tooling/
 .reelresearch/
+.reelresearch-cloud/
 .reelresearch-config.json
 __pycache__/
 *.egg-info/

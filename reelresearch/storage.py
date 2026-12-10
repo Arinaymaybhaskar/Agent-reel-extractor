@@ -17,23 +17,27 @@ CACHE_VERSION = 2
 ARTIFACTS = ("video.mp4", "media.json", "transcript.json", "scenes.json", "frame_index.json")
 
 
-def settings(offline):
+def settings(offline, *, local_transcription=False):
     offline = offline or os.environ.get("REEL_OFFLINE", "").lower() in {"1", "true", "yes"}
-    provider = "local" if offline else os.environ.get("REEL_STT_PROVIDER", "auto")
+    provider = "local" if offline or local_transcription else os.environ.get("REEL_STT_PROVIDER", "auto")
     device = os.environ.get("REEL_LOCAL_DEVICE", "cpu")
-    if provider not in {"auto", "local", "groq"} or device not in {"cpu", "cuda"}:
-        raise ReelError("invalid_setting", "Use auto, local or groq for STT and cpu or cuda for the device.")
+    if provider not in {"auto", "local", "groq", "xai"} or device not in {"cpu", "cuda"}:
+        raise ReelError("invalid_setting", "Use auto, local, groq or xai for STT and cpu or cuda for the device.")
     model = os.environ.get("REEL_LOCAL_MODEL", "small")
     if Path(model).is_dir():
         model = str(Path(model).resolve())
-    return {
+    config = {
         "offline": offline, "provider": provider,
-        "groq_enabled": provider != "local" and bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        "groq_enabled": provider in {"auto", "groq"} and bool(os.environ.get("GROQ_API_KEY", "").strip()),
         "groq_model": os.environ.get("REEL_GROQ_MODEL", "whisper-large-v3-turbo"),
         "groq_prompt": os.environ.get("REEL_GROQ_PROMPT", ""),
         "local_model": model, "local_device": device,
         "local_compute": os.environ.get("REEL_LOCAL_COMPUTE", "int8_float16" if device == "cuda" else "int8"),
     }
+    if provider == "xai":
+        config.update(xai_enabled=bool(os.environ.get("XAI_API_KEY", "").strip()),
+                      xai_model=os.environ.get("REEL_XAI_MODEL", stt.XAI_MODEL))
+    return config
 
 
 def cache_key(digest, config):

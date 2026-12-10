@@ -1,5 +1,7 @@
 # Reel Research
 
+For unattended reports without paid API calls, see the [free private MCP deployment guide](deploy/cloud-mcp.md).
+
 A local-first Python CLI for researching Instagram reels and local MP4, M4V and MOV files. Ingest saves timed transcripts and visual-change signals. Ask for screenshots only when the analysis needs them, then use Codex to inspect the images and write an evidence-based audit or comparison.
 
 ## Windows PowerShell setup
@@ -44,7 +46,9 @@ $env:REEL_GROQ_MODEL = 'whisper-large-v3-turbo'
 
 Groq publishes plan limits for requests and audio seconds, and maintains separate upload limits and minimum billable audio duration. Check your organisation’s limits and plan before setting a key. The SDK retries transient errors, including 429s, with backoff. Continued errors, unavailable models and missing timestamps fall back to faster-whisper. A key on a paid Groq account follows that account’s billing. [Groq rate limits](https://console.groq.com/docs/rate-limits) · [Audio limits](https://console.groq.com/docs/speech-to-text) · [SDK retries](https://github.com/groq/groq-python#retries).
 
-Use `REEL_STT_PROVIDER=local` for local transcription with an initial model download if needed. For a fully offline media run, prefetch the model once, then use `--offline` or `REEL_OFFLINE=1`. Offline mode uses local files or cached reel media and loads cached weights only. Groq receives audio only when enabled. Codex analysis of transcripts or selected images may still use a remote service.
+To opt into Grok transcription, run `reelresearch config set REEL_STT_PROVIDER xai` and provide `XAI_API_KEY`. If the key is already available in your shell, the provider command is enough. You can also store it with `reelresearch config set XAI_API_KEY` after installing the credentials extra. xAI receives the audio and returns word timings. The CLI builds segment boundaries from those words and falls back to faster-whisper if the key is missing, the request fails, or the timing cannot be aligned. xAI lists REST speech-to-text at $0.10 per audio hour. [xAI speech-to-text reference](https://docs.grok.com/developers/model-capabilities/audio/speech-to-text) · [xAI pricing](https://docs.x.ai/developers/pricing)
+
+Use `REEL_STT_PROVIDER=local` for local transcription with an initial model download if needed. For a fully offline media run, prefetch the model once, then use `--offline` or `REEL_OFFLINE=1`. Offline mode uses local files or cached reel media and loads cached weights only. Codex analysis of transcripts or selected images may still use a remote service.
 
 ```powershell
 $env:HF_HOME = Join-Path $PWD '.reelresearch\hf'
@@ -140,6 +144,7 @@ The terminal shows numbered items, processing stages, cache hits, and failures a
 4. Use speech cues such as “look at this”, a result or a CTA to request follow-up screenshots. Also use the visual signals independently to find nonverbal moments. With ambiguity or precise timing, use `precise` for 5 fps in the first three seconds plus cut neighbours. Prefer the same image path for exact duplicates and individually inspect frames with small text. If you use a contact sheet, label each image with its decoded time.
 5. Aim for 12 unique images across a normal audit and up to 30 for complex work. Track the cumulative number inspected and add a reason with each follow-up request. For an explicitly exhaustive request, use `exhaustive` for 5 fps over the first three seconds, 1 fps thereafter, and every detected cut with neighbours. The frame limit protects each extraction. Review budget warnings and split into further windows if needed.
 6. Write down what you saw, its evidence time and how it aligns with the spoken line or word timestamps. For first meaningful change, cite a frame time or bracket it with two observed frames. Mark unsampled intervals as unknown. Describe retention techniques as hypotheses and use only supplied analytics for engagement or performance claims.
+7. For informational reels, save a separate `reel-content.md` with the substantive guidance, including exact steps, figures, formulas and named tools where available. Use the exported caption, transcript and legible on-screen text. Link each entry to its audit and label unclear transcription or caption-only evidence.
 
 Frame budgets and provider options are listed in [the environment template](.env.example). The CLI reads process environment variables set with `$env:NAME = 'value'`. You can edit a plan or write a new one with an analysis goal, visual requirement, reason, budget, and a list of `{time_s, reason, priority}` objects. Priorities range from 0 to 100. Omit `near_dedupe` or set it to false for precise visual evidence.
 

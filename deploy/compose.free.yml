@@ -1,0 +1,40 @@
+name: reelresearch
+
+services:
+  mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      REEL_MCP_ANALYSIS_PROVIDER: ollama
+      REEL_MCP_OLLAMA_HOST: ollama
+      REEL_MCP_TOKEN: ${REEL_MCP_TOKEN:?Set the private MCP token}
+      REEL_MCP_PUBLIC_URL: ${REEL_MCP_PUBLIC_URL:?Set the Tailscale HTTPS origin}
+      REEL_STT_PROVIDER: ${REEL_MCP_STT_PROVIDER:-local}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - workspace:/data
+
+  ollama:
+    image: ollama/ollama:0.40.21
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    volumes:
+      - models:/root/.ollama
+
+volumes:
+  workspace:
+  models:

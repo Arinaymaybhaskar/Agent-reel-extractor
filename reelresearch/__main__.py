@@ -39,7 +39,7 @@ def parser():
             listing.add_argument("--items", action="store_true", help="Include item metadata for a batch ID.")
     show = commands.add_parser("show", help="Show a reel's metadata and output paths.")
     show.add_argument("reel_id")
-    settings = commands.add_parser("config", help="Read or change CLI settings and Groq credentials.")
+    settings = commands.add_parser("config", help="Read or change CLI settings and API credentials.")
     actions = settings.add_subparsers(dest="config_command", required=True)
     actions.add_parser("list", help="Show supported settings with their effective values.")
     for action in ("get", "set", "unset"):
@@ -47,7 +47,7 @@ def parser():
         setting.add_argument("name")
         if action == "set":
             setting.add_argument("value", nargs="?")
-            setting.add_argument("--stdin", action="store_true", help="Read a Groq key from a pipe.")
+            setting.add_argument("--stdin", action="store_true", help="Read an API key from a pipe.")
     ingest = commands.add_parser("ingest", help="Import or download a reel and process it.")
     ingest.add_argument("source", nargs="?")
     ingest.add_argument("--prompt", action="store_true", help="Prompt for a reel, local video or Instagram export.")
@@ -111,11 +111,15 @@ def diagnose(workspace, profile_path, profile, offline):
         "tools": tools, "packages": packages, "ffmpeg_ready": ffmpeg_ready,
         "instagram_tools_available": ffmpeg_ready and packages["yt-dlp"] is not None,
         "offline": offline or os.environ.get("REEL_OFFLINE", "").lower() in config.TRUE_VALUES,
-        "groq_key": config.describe(config.SECRET, profile),
+        "groq_key": config.describe("GROQ_API_KEY", profile),
+        "xai_key": config.describe("XAI_API_KEY", profile),
     }, int(not ffmpeg_ready)
 
 
-def prompt_ingest(config):
+def prompt_ingest(settings):
+    xai = settings["provider"] == "xai"
+    name = "XAI_API_KEY" if xai else "GROQ_API_KEY"
+    enabled = settings["xai_enabled"] if xai else settings["groq_enabled"]
     try:
         print("Paste an authorised Instagram URL, local video path or Instagram HTML export path: ",
               end="", file=sys.stderr, flush=True)
@@ -124,16 +128,16 @@ def prompt_ingest(config):
             source = source[1:-1]
         if not source:
             raise ReelError("invalid_arguments", "Enter a URL, local video path or batch file path.")
-        if config["provider"] != "local" and not config["groq_enabled"] and sys.stdin.isatty():
+        if settings["provider"] != "local" and not enabled and sys.stdin.isatty():
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)
-                key = getpass("Groq API key (hidden, or Enter for local transcription): ").strip()
+                key = getpass(f"{config.SECRETS[name]} API key (hidden, or Enter for local transcription): ").strip()
             if key:
-                os.environ["GROQ_API_KEY"] = key
+                os.environ[name] = key
     except (EOFError, KeyboardInterrupt):
         raise ReelError("cancelled", "Ingest was cancelled.") from None
     except GetPassWarning:
-        raise ReelError("terminal_required", "Use a terminal that can hide key entry or set GROQ_API_KEY in the process environment.") from None
+        raise ReelError("terminal_required", f"Use a terminal that can hide key entry or set {name} in the process environment.") from None
     return source
 
 
@@ -208,7 +212,7 @@ def main(argv=None):
         if args.command == "commands":
             payload, status = {
                 "schema_version": 1, "usage": " ".join(cli.format_usage().removeprefix("usage: ").split()),
-                "commands": command_specs(cli), "settings": sorted((*config.DEFAULTS, config.SECRET)),
+                "commands": command_specs(cli), "settings": sorted((*config.DEFAULTS, *config.SECRETS)),
                 "stdout": "JSON results. Help and version output are text.",
                 "stderr": "Progress and interactive prompts.",
                 "exit_codes": {"0": "success", "1": "error, partial batch failure, or failed diagnostic"},

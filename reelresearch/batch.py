@@ -83,20 +83,14 @@ class InstagramExport(HTMLParser):
         return "".join(caption.text).strip() or None
 
 
-def read_batch(path):
-    path = media.local_path(str(path))
-    contents = path.read_text(encoding="utf-8-sig")
-    if path.suffix.lower() in {".html", ".htm"}:
-        parser = InstagramExport()
-        parser.feed(contents)
-        parser.close()
-        entries = parser.entries
-    else:
-        entries = [
-            {"line": line, "source": value.strip(), "caption": None}
-            for line, value in enumerate(contents.splitlines(), 1)
-            if value.strip() and not value.lstrip().startswith("#")
-        ]
+def export_entries(contents):
+    parser = InstagramExport()
+    parser.feed(contents)
+    parser.close()
+    return parser.entries
+
+
+def deduplicate_entries(entries):
     unique, remotes = [], {}
     for entry in entries:
         remote = media.instagram_source(entry["source"])
@@ -112,6 +106,18 @@ def read_batch(path):
             remotes[remote_id] = entry
         unique.append(entry)
     return unique, len(entries) - len(unique)
+
+
+def read_batch(path):
+    path = media.local_path(str(path))
+    contents = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() in {".html", ".htm"}:
+        return deduplicate_entries(export_entries(contents))
+    return deduplicate_entries([
+        {"line": line, "source": value.strip(), "caption": None}
+        for line, value in enumerate(contents.splitlines(), 1)
+        if value.strip() and not value.lstrip().startswith("#")
+    ])
 
 
 def run_batch(workspace, path, config, *, workers="1", limit=None, dry_run=False):

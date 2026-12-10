@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!reelresearch/
+!reelresearch/**
+!deploy/
+deploy/*
+!deploy/start-mcp.sh
+**/__pycache__/
+**/*.pyc

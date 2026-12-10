@@ -1,10 +1,53 @@
+from http.client import HTTPSConnection, HTTPException
+from itertools import chain
 import json
 import logging
 import os
+import re
 import sys
+from uuid import uuid4
 import wave
 
 from .common import ReelError, number, run
+
+
+XAI_MODEL = "grok-voice-transcribe-2.0"
+
+
+def xai_transcription(audio, settings):
+    model = settings["xai_model"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", model):
+        raise ReelError("invalid_xai_model", "Set REEL_XAI_MODEL to an xAI speech-to-text model name.")
+    boundary = uuid4().hex
+    prefix = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="filler_words"\r\n\r\ntrue\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+        'Content-Type: audio/wav\r\n\r\n'
+    ).encode("ascii")
+    suffix = f"\r\n--{boundary}--\r\n".encode("ascii")
+    client = HTTPSConnection("api.x.ai", timeout=90)
+    try:
+        with audio.open("rb") as file:
+            size = os.fstat(file.fileno()).st_size
+            if size > 500_000_000:
+                raise ReelError("xai_audio_too_large", "The audio exceeds xAI's 500 MB upload limit.")
+            body = chain((prefix,), iter(lambda: file.read(65536), b""), (suffix,))
+            client.request("POST", "/v1/stt", body, {
+                "Authorization": f"Bearer {os.environ.get('XAI_API_KEY', '').strip()}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Content-Length": str(len(prefix) + size + len(suffix)),
+            })
+            with client.getresponse() as response:
+                if response.status != 200:
+                    raise ReelError("xai_failed", f"xAI transcription returned HTTP {response.status}.")
+                return json.loads(response.read(16 * 1024 * 1024))
+    except (HTTPException, OSError):
+        raise ReelError("xai_failed", "The xAI transcription request failed.") from None
+    except ValueError:
+        raise ReelError("invalid_timestamps", "xAI returned an unreadable transcription response.") from None
+    finally:
+        client.close()
 
 
 def groq_transcription(audio, settings):
@@ -109,6 +152,42 @@ def normalize(raw, duration):
     return {"segments": segments, "words": words, "language": language if isinstance(language, str) else None}
 
 
+def normalize_xai(raw, duration):
+    if not isinstance(raw, dict) or not isinstance(raw.get("text"), str):
+        raise ReelError("invalid_timestamps", "xAI returned no usable transcription response.")
+    rows = raw.get("words", [])
+    if isinstance(rows, list):
+        rows = [{**row, "word": row.get("text")} if isinstance(row, dict) else row for row in rows]
+    words, invalid = timed_rows(rows, "word", duration)
+    text = raw["text"]
+    if invalid or bool(text.strip()) != bool(words):
+        raise ReelError("missing_timestamps", "xAI returned text without matching word timestamps.")
+    if not words:
+        return {"segments": [], "words": [], "language": None}
+
+    # xAI supplies word timings. Group its original text using pauses and word counts.
+    segments = []
+    cursor = segment_start = first_word = 0
+    for index, word in enumerate(words):
+        token = word["word"].strip()
+        start = text.find(token, cursor)
+        if start < 0 or any(character.isalnum() for character in text[cursor:start]):
+            raise ReelError("missing_timestamps", "xAI returned text without matching word timestamps.")
+        if index > first_word and (index - first_word == 24 or word["start_s"] - words[index - 1]["end_s"] >= 0.8):
+            segments.append({"start_s": words[first_word]["start_s"], "end_s": words[index - 1]["end_s"],
+                             "text": text[segment_start:start].strip()})
+            segment_start, first_word = start, index
+        cursor = start + len(token)
+    if any(character.isalnum() for character in text[cursor:]):
+        raise ReelError("missing_timestamps", "xAI returned text without matching word timestamps.")
+    segments.append({"start_s": words[first_word]["start_s"], "end_s": words[-1]["end_s"],
+                     "text": text[segment_start:].strip()})
+    if any(segment["end_s"] <= segment["start_s"] for segment in segments):
+        raise ReelError("missing_timestamps", "xAI returned speech without usable timing.")
+    language = raw.get("language")
+    return {"segments": segments, "words": words, "language": language if isinstance(language, str) else None}
+
+
 def transcribe(reel_id, audio, duration, audio_duration, silence, settings):
     transcript = {
         "reel_id": reel_id, "duration_s": duration, "audio_duration_s": audio_duration,
@@ -118,17 +197,24 @@ def transcribe(reel_id, audio, duration, audio_duration, silence, settings):
         transcript["warnings"].append(silence)
         return transcript
     warnings = transcript["warnings"]
-    if settings["provider"] != "local" and settings["groq_enabled"]:
-        try:
-            data = normalize(groq_transcription(audio, settings), min(duration, audio_duration))
+    provider = settings["provider"]
+    timeline = min(duration, audio_duration)
+    try:
+        if provider == "xai":
+            if not settings["xai_enabled"]:
+                raise ReelError("missing_xai_key", "XAI_API_KEY is unset.")
+            data = normalize_xai(xai_transcription(audio, settings), timeline)
+            transcript.update(data, provider="xai", model=settings["xai_model"])
+        elif provider in {"auto", "groq"} and settings["groq_enabled"]:
+            data = normalize(groq_transcription(audio, settings), timeline)
             transcript.update(data, provider="groq", model=settings["groq_model"])
-        except ReelError as error:
-            warnings.append(f"{error} Falling back to faster-whisper.")
-    elif settings["provider"] == "groq":
-        warnings.append("GROQ_API_KEY is unset. Falling back to faster-whisper.")
+        elif provider == "groq":
+            raise ReelError("missing_groq_key", "GROQ_API_KEY is unset.")
+    except ReelError as error:
+        warnings.append(f"{error} Falling back to faster-whisper.")
     if transcript["provider"] == "none":
         try:
-            data = normalize(local_transcription(audio, settings), min(duration, audio_duration))
+            data = normalize(local_transcription(audio, settings), timeline)
         except ReelError as error:
             context = " ".join([*warnings, str(error)])
             raise ReelError(error.code, context) from None

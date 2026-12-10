@@ -18,7 +18,10 @@ def run(args, *, tool, timeout=180, cwd=None):
         result = subprocess.run(
             args, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
             encoding="utf-8", errors="replace", cwd=cwd,
-            env={key: value for key, value in os.environ.items() if key.upper() != "GROQ_API_KEY"},
+            env={
+                key: value for key, value in os.environ.items()
+                if key.upper() not in {"GROQ_API_KEY", "XAI_API_KEY", "OPENAI_API_KEY", "REEL_MCP_TOKEN"}
+            },
         )
     except FileNotFoundError:
         raise ReelError(f"{tool}_missing", f"{tool} is unavailable. Check the README setup.") from None

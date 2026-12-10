@@ -1,0 +1,23 @@
+FROM python:3.13-slim-trixie
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --user-group --no-create-home reelresearch \
+    && install -d -o reelresearch -g reelresearch /data
+
+WORKDIR /app
+COPY pyproject.toml .
+COPY reelresearch/ reelresearch/
+COPY --chmod=755 deploy/start-mcp.sh /usr/local/bin/reelresearch-start
+RUN sed -i 's/\r$//' /usr/local/bin/reelresearch-start \
+    && pip install --no-cache-dir '.[instagram,groq,local,cloud]'
+
+ENV REEL_MCP_DATA_DIR=/data/reelresearch \
+    REEL_MCP_HOST=0.0.0.0 \
+    HF_HOME=/data/reelresearch/model-cache \
+    PORT=8787
+EXPOSE 8787
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/reelresearch-start"]
+CMD ["reelresearch-mcp"]

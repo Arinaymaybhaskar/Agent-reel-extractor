@@ -30,6 +30,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("set", result["commands"]["config"]["subcommands"])
         self.assertIn("--items", result["commands"]["batches"]["usage"])
         self.assertIn("GROQ_API_KEY", result["settings"])
+        self.assertIn("XAI_API_KEY", result["settings"])
 
     def test_config_updates_and_process_environment_precedence(self):
         workspace = self.root / "custom-workspace"
@@ -88,6 +89,25 @@ class CliTests(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertNotIn("secret-must-not-echo", json.dumps(result))
             self.assertFalse(self.profile.exists())
+
+    def test_xai_key_uses_vault_only_when_provider_is_selected(self):
+        vault = Mock()
+        vault.get_password.return_value = "fixture-xai-key"
+        with patch.dict(os.environ, clear=True), patch.object(config, "secure_backend", return_value=vault):
+            with patch("sys.stdin", io.StringIO("fixture-xai-key\n")):
+                status, result = self.call("config", "set", "XAI_API_KEY", "--stdin")
+            self.assertEqual(status, 0)
+            self.assertNotIn("fixture-xai-key", json.dumps(result))
+            profile = read_json(self.profile)
+            self.assertEqual(profile, {"XAI_API_KEY": True})
+            with config.applied(self.profile, profile, load_secret=True):
+                self.assertNotIn("XAI_API_KEY", os.environ)
+            vault.get_password.assert_not_called()
+            self.assertEqual(self.call("config", "set", "REEL_STT_PROVIDER", "xai")[0], 0)
+            with config.applied(self.profile, read_json(self.profile), load_secret=True):
+                self.assertTrue(storage.settings(False)["xai_enabled"])
+            self.assertEqual(vault.get_password.call_args.args[1], "XAI_API_KEY")
+            self.assertNotIn("XAI_API_KEY", os.environ)
 
     def test_batch_discovery_links_to_saved_reports_without_dumping_captions(self):
         workspace = self.root / "work"

@@ -111,13 +111,76 @@ class UnitTests(unittest.TestCase):
                 self.assertIn("Falling back", transcript["warnings"][0])
 
     def test_offline_disables_remote_transcription_even_with_key(self):
-        with patch.dict(os.environ, {"GROQ_API_KEY": "placeholder", "REEL_STT_PROVIDER": "groq"}):
-            config = storage.settings(True)
-        with patch.object(stt, "groq_transcription") as cloud:
-            with patch.object(stt, "local_transcription", return_value=MOCK_STT):
+        for provider in ("groq", "xai"):
+            with patch.dict(os.environ, {"GROQ_API_KEY": "placeholder", "XAI_API_KEY": "fixture-key", "REEL_STT_PROVIDER": provider}):
+                config = storage.settings(True)
+            with (patch.object(stt, "groq_transcription") as groq, patch.object(stt, "xai_transcription") as xai,
+                  patch.object(stt, "local_transcription", return_value=MOCK_STT)):
                 stt.transcribe("reel", Path("sample.wav"), 3, 2, None, config)
-            cloud.assert_not_called()
-        self.assertTrue(config["offline"])
+                groq.assert_not_called()
+                xai.assert_not_called()
+            self.assertTrue(config["offline"])
+
+    def test_xai_upload_preserves_words_and_groups_timed_segments(self):
+        reply = {"text": "देखो, the result! फिर save.", "language": "hi", "words": [
+            {"text": "देखो", "start": 0.4, "end": 0.6}, {"text": "the", "start": 0.65, "end": 0.8},
+            {"text": "result", "start": 0.8, "end": 1.1},
+            {"text": "फिर", "start": 2.0, "end": 2.2}, {"text": "save", "start": 2.3, "end": 2.7},
+        ]}
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.dict(os.environ, {"XAI_API_KEY": "fixture-key", "REEL_STT_PROVIDER": "xai", "REEL_OFFLINE": "0"}),
+              patch.object(stt, "HTTPSConnection") as https,
+              patch.object(stt, "local_transcription") as local):
+            audio = Path(tmp) / "private-filename.wav"
+            audio.write_bytes(b"audio-fixture")
+            client = https.return_value
+            response = client.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(reply).encode()
+
+            def request(method, endpoint, body, headers):
+                self.assertEqual((method, endpoint), ("POST", "/v1/stt"))
+                self.assertEqual(headers["Authorization"], "Bearer fixture-key")
+                data = b"".join(body)
+                self.assertEqual(len(data), int(headers["Content-Length"]))
+                self.assertIn(b'filename="audio.wav"', data)
+                self.assertIn(b"audio-fixture", data)
+                self.assertNotIn(b"private-filename", data)
+                self.assertLess(data.index(b'name="model"'), data.index(b'name="file"'))
+                self.assertNotIn(b'name="language"', data)
+
+            client.request.side_effect = request
+            transcript = stt.transcribe("reel", audio, 3, 3, None, storage.settings(False))
+            https.assert_called_once_with("api.x.ai", timeout=90)
+            self.assertEqual(transcript["provider"], "xai")
+            self.assertEqual(transcript["language"], "hi")
+            self.assertEqual(transcript["segments"], [
+                {"text": "देखो, the result!", "start_s": 0.4, "end_s": 1.1},
+                {"text": "फिर save.", "start_s": 2.0, "end_s": 2.7},
+            ])
+            self.assertEqual(transcript["words"][-1], {"word": "save", "start_s": 2.3, "end_s": 2.7})
+            local.assert_not_called()
+
+    def test_xai_falls_back_with_http_error_missing_key_or_incomplete_timing(self):
+        for key, status, payload in (
+            ("fixture-key", 429, {}), ("", 200, {}),
+            ("fixture-key", 200, {"text": "a missing word", "words": [{"text": "word", "start": 0.2, "end": 0.8}]}),
+        ):
+            with (self.subTest(status=status, payload=payload), tempfile.TemporaryDirectory() as tmp,
+                  patch.dict(os.environ, {"XAI_API_KEY": key, "GROQ_API_KEY": "fixture-key", "REEL_STT_PROVIDER": "xai", "REEL_OFFLINE": "0"}),
+                  patch.object(stt, "HTTPSConnection") as https, patch.object(stt, "groq_transcription") as groq,
+                  patch.object(stt, "local_transcription", return_value=MOCK_STT) as local):
+                audio = Path(tmp) / "sample.wav"
+                audio.touch()
+                response = https.return_value.getresponse.return_value.__enter__.return_value
+                response.status = status
+                response.read.return_value = json.dumps(payload).encode()
+                transcript = stt.transcribe("reel", audio, 3, 2, None, storage.settings(False))
+                self.assertEqual(transcript["provider"], "faster-whisper")
+                self.assertIn("Falling back", transcript["warnings"][0])
+                self.assertEqual(https.call_count, int(bool(key)))
+                groq.assert_not_called()
+                local.assert_called_once()
 
     def test_missing_ffmpeg_returns_structured_reason(self):
         with patch("reelresearch.common.subprocess.run", side_effect=FileNotFoundError):
@@ -285,6 +348,21 @@ class MediaTests(unittest.TestCase):
         plan = frames.make_plan("VFR audit", "Check timestamps", [frames.request(0.45, "Between frames")], 1)
         result = frames.extract(Path(reel["folder"]), plan, 320)
         self.assertEqual(result["frames"][0]["actual_time_s"], 0.2)
+
+    def test_frame_export_preserves_anamorphic_display_aspect_ratio(self):
+        anamorphic = self.root / "anamorphic.mp4"
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=90x160:r=10:d=0.4",
+            "-vf", "setsar=2/1", "-c:v", "libx264", str(anamorphic),
+        ], check=True, timeout=15)
+        reel = storage.ingest(self.workspace, str(anamorphic), self.config)
+        plan = frames.make_plan("Aspect ratio audit", "Check the displayed proportions", [frames.request(0, "Opening")], 1)
+        exported = frames.extract(Path(reel["folder"]), plan, 320)
+        dimensions = subprocess.run([
+            "ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "json",
+            exported["frames"][0]["path"],
+        ], capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(dimensions.stdout)["streams"], [{"width": 180, "height": 160}])
 
 
 if __name__ == "__main__":

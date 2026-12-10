@@ -132,10 +132,10 @@ def decode_frames(video, stream, indices, size, stage, near):
         graph += ",split[main][small];[small]scale=32:32:flags=area,format=rgb24[signatures];[main]"
     else:
         graph += ","
-    graph += (
-        f"scale='min(iw,{size})':'min(ih,{size})':"
-        "force_original_aspect_ratio=decrease:reset_sar=1[pictures]"
-    )
+    # Calculate square-pixel dimensions using the display aspect ratio. This
+    # works with FFmpeg 7.1, whose scale filter lacks the reset_sar option.
+    height = f"min(ih,min({size},{size}/dar))"
+    graph += f"scale='max(1,round({height}*dar))':'max(1,round({height}))',setsar=1[pictures]"
     output = [
         "-map", "[pictures]", "-fps_mode", "passthrough", "-q:v", "3", "-frames:v",
         str(len(indices)), "frame-%04d.jpg",
