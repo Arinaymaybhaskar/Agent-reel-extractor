@@ -1,15 +1,23 @@
 from base64 import b64encode
 from http.client import HTTPConnection, HTTPException
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 
-from openai import OpenAI, OpenAIError
 from pydantic import BaseModel
 
+try:
+    from openai import OpenAI, OpenAIError
+except ImportError:  # Ollama-only installs do not need the OpenAI SDK.
+    OpenAI = None
+
+    class OpenAIError(Exception):
+        pass
+
 from . import frames
-from .common import ReelError, number, read_json
+from .common import ReelError, integer, number, read_json
 from .report import cell, stamp
 
 
@@ -50,10 +58,12 @@ class ContentNote(BaseModel):
 
 class ContentAnalyzer:
     def __init__(self, api_key, model=DEFAULT_MODEL):
+        if OpenAI is None:
+            raise ReelError("openai_missing", "Install the openai extra to use OpenAI analysis, or select Ollama.")
         self.model = model
         self.client = OpenAI(api_key=api_key, base_url="https://api.openai.com/v1", timeout=65, max_retries=2)
 
-    def analyze(self, source, images):
+    def analyze(self, source, images, *, instructions=INSTRUCTIONS, schema=ContentNote):
         content = [{"type": "input_text", "text": json.dumps(source, ensure_ascii=False)}]
         for identifier, row in images.items():
             content.append({
@@ -63,8 +73,8 @@ class ContentAnalyzer:
             content.append({"type": "input_image", "detail": "high", "image_url": f"data:image/jpeg;base64,{encoded}"})
         try:
             response = self.client.responses.parse(
-                model=self.model, instructions=INSTRUCTIONS, input=[{"role": "user", "content": content}],
-                text_format=ContentNote, store=False, max_output_tokens=2600,
+                model=self.model, instructions=instructions, input=[{"role": "user", "content": content}],
+                text_format=schema, store=False, max_output_tokens=2600,
             )
         except OpenAIError:
             raise ReelError("analysis_failed", "The report model request failed.") from None
@@ -74,20 +84,25 @@ class ContentAnalyzer:
 
 
 class OllamaAnalyzer:
+    # A small local vision model has a short context window, so audits send fewer, smaller images.
+    image_cap = 6
+    image_size = 540
+
     def __init__(self, host, model=DEFAULT_LOCAL_MODEL):
         self.host = host
         self.model = model
+        self.num_ctx = integer(os.environ.get("REEL_OLLAMA_NUM_CTX", "8192"), "REEL_OLLAMA_NUM_CTX", 2048, 262144)
 
-    def analyze(self, source, images):
+    def analyze(self, source, images, *, instructions=INSTRUCTIONS, schema=ContentNote):
         user = {"role": "user", "content": json.dumps(source, ensure_ascii=False)}
         if images:
             labels = [f"{identifier} at {stamp(row['actual_time_s'])}" for identifier, row in images.items()]
             user["content"] += "\nImages in order: " + ", ".join(labels)
             user["images"] = [b64encode(Path(row["path"]).read_bytes()).decode("ascii") for row in images.values()]
         body = json.dumps({
-            "model": self.model, "messages": [{"role": "system", "content": INSTRUCTIONS}, user],
-            "format": ContentNote.model_json_schema(), "stream": False, "think": False,
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 2600},
+            "model": self.model, "messages": [{"role": "system", "content": instructions}, user],
+            "format": schema.model_json_schema(), "stream": False, "think": False,
+            "options": {"temperature": 0, "num_ctx": self.num_ctx, "num_predict": 2600},
         })
         connection = HTTPConnection(self.host, 11434, timeout=600)
         try:
@@ -101,7 +116,7 @@ class OllamaAnalyzer:
         finally:
             connection.close()
         try:
-            return ContentNote.model_validate_json(json.loads(content)["message"]["content"])
+            return schema.model_validate_json(json.loads(content)["message"]["content"])
         except (ValueError, KeyError, TypeError):
             raise ReelError("analysis_incomplete", "Ollama returned no usable report content.") from None
 

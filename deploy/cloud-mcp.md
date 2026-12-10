@@ -64,11 +64,32 @@ Set `REEL_MCP_TOKEN` in the environment that launches Codex using the same token
 | MCP tool | Result |
 | --- | --- |
 | `submit_report` | Takes `urls`, `export_html`, or `upload_ids`, plus an optional `report_language`. Returns a job ID. |
+| `submit_audit` | Same inputs. Queues hook, editing and spoken/visual alignment audits. The ZIP holds `reel-audits.md` and the inspected frames. |
 | `get_report` | Takes the job ID. Returns progress or a signed ZIP download once complete. |
+| `list_reports` | Lists recent jobs, newest first, including jobs created from the link inbox. |
+| `inbox_status` | Shows how many shared links are waiting and which jobs recent inbox links went into. |
+| `flush_inbox` | Queues the waiting links now, with an optional `report_language` and `kind` (`content` or `audit`). |
 
 Use direct URLs for reels or video posts you are authorised to process. For an Instagram messages export, pass the HTML as `export_html`. The service extracts links and attachment captions and stores only the parsed entries. For a private MP4, send it as a raw `video/mp4` body to `POST /uploads` with the same bearer authorization, then give the returned ID to `submit_report`. Each upload can be up to 128 MiB, each export can be up to 512 KiB, and each job accepts up to 50 distinct sources.
 
 Ask the client to submit the reels, check progress without rapid polling, and return the finished link. Download and extract the ZIP, then open `reel-content.md` alongside its `evidence/` folder when screenshots are included. If cloud IP access to Instagram fails for a source, upload your authorised copy of the clip.
+
+## Share links from your phone
+
+`POST /links` collects reel links as you find them, so you don't need an Instagram data export. It accepts the text a share sheet produces as `text/plain`, or JSON with `text` or `urls`, and keeps only direct Instagram reel and video post links, without tracking parameters. A link that the inbox has already received is ignored. The request needs the same bearer authorization as the MCP endpoint, and your phone needs Tailscale.
+
+Once no new link has arrived for `REEL_MCP_INBOX_DELAY` seconds (default 1800), the worker queues the waiting links as one job, up to 50 at a time. Set `REEL_MCP_INBOX_KIND=audit` to make audits instead of content reports, `REEL_MCP_INBOX_LANGUAGE` for the report language, or `REEL_MCP_INBOX_DELAY=0` to queue only when you call `flush_inbox`. Export them in the deployment shell before `docker compose up`, as with the other settings. Find finished jobs with `list_reports` and download them with `get_report`.
+
+**iPhone or iPad.** Create a shortcut in the Shortcuts app. In its details, turn on Show in Share Sheet and accept URLs and Text. Add Get Contents of URL with your origin plus `/links`, method POST, a header `Authorization` with the value `Bearer ` followed by your token, and a JSON request body with one text field named `text` set to Shortcut Input. Add Show Result to see how many links were added. Share a reel from Instagram, choose the shortcut, and it appears in the inbox.
+
+**Android.** In an HTTP client app that can receive shared text, such as HTTP Shortcuts, create a POST request to your origin plus `/links` with the same `Authorization` header and a `text/plain` body set to the shared text, and allow it in the share menu.
+
+Keep the token in the shortcut only on devices you control. Anyone who has it can queue jobs on your server.
+
+```bash
+curl -H "Authorization: Bearer $REEL_MCP_TOKEN" -H 'Content-Type: text/plain' \
+  --data 'https://www.instagram.com/reel/SHORTCODE/' https://reels.example.ts.net/links
+```
 
 ## Test locally
 

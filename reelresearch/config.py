@@ -25,6 +25,9 @@ DEFAULTS = {
     "REEL_COMPLEX_FRAME_BUDGET": "30",
     "REEL_FRAME_LIMIT": "300",
     "REEL_COOKIES_FROM_BROWSER": "",
+    "REEL_ANALYSIS_PROVIDER": "ollama",
+    "REEL_ANALYSIS_MODEL": None,
+    "REEL_OLLAMA_HOST": "127.0.0.1",
     "REEL_FFMPEG_DIR": None,
     "HF_HOME": None,
 }
@@ -125,6 +128,8 @@ def validated_value(name, value):
         "REEL_STT_PROVIDER": {"auto", "groq", "local", "xai"},
         "REEL_LOCAL_DEVICE": {"cpu", "cuda"},
         "REEL_OFFLINE": TRUE_VALUES | {"0", "false", "no"},
+        "REEL_ANALYSIS_PROVIDER": {"ollama", "openai"},
+        "REEL_OLLAMA_HOST": {"127.0.0.1", "localhost"},
     }
     if name in choices:
         value = value.strip().lower()
@@ -132,7 +137,8 @@ def validated_value(name, value):
             raise ReelError("invalid_setting", f"{name} accepts {', '.join(sorted(choices[name]))}.")
     if name in {"REEL_FRAME_BUDGET", "REEL_COMPLEX_FRAME_BUDGET", "REEL_FRAME_LIMIT"}:
         return str(integer(value, name, 1, 1000))
-    if name in {"REEL_WORKSPACE", "REEL_GROQ_MODEL", "REEL_XAI_MODEL", "REEL_LOCAL_MODEL", "REEL_LOCAL_COMPUTE", "REEL_FFMPEG_DIR", "HF_HOME"}:
+    if name in {"REEL_WORKSPACE", "REEL_GROQ_MODEL", "REEL_XAI_MODEL", "REEL_LOCAL_MODEL", "REEL_LOCAL_COMPUTE",
+                "REEL_FFMPEG_DIR", "HF_HOME", "REEL_ANALYSIS_MODEL"}:
         if not value.strip():
             raise ReelError("invalid_setting", f"{name} needs a value. Use config unset to restore the default.")
     return value

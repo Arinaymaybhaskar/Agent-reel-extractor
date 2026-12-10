@@ -4,6 +4,7 @@ from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import sys
@@ -74,6 +75,15 @@ def parser():
     extract.add_argument("--size", default="720", help="Longest image edge in pixels, from 128 to 2160.")
     extract.add_argument("--reason", default="User-selected visual evidence")
     extract.add_argument("--dedupe", action="store_true", help="Also merge visually similar adjacent samples.")
+    automatic = commands.add_parser(
+        "audit", help="Ingest if needed, let the configured vision model inspect planned frames, and write report.md.",
+    )
+    automatic.add_argument("source", help="Reel ID from this workspace, Instagram URL or local video.")
+    automatic.add_argument("--mode", choices=("script", "audit", "precise"), default="audit")
+    automatic.add_argument("--language", default="English", help="Report language.")
+    automatic.add_argument("--caption", help="Optional caption text to use as written context.")
+    automatic.add_argument("--max-images", help="Unique images the model may inspect, from 1 to 30.")
+    automatic.add_argument("--refresh", action="store_true", help="Reprocess and redownload remote input first.")
     audit = commands.add_parser("report", help="Write an evidence-aligned Markdown audit or comparison.")
     audit.add_argument("reel_id")
     audit.add_argument("--evidence", type=Path)
@@ -104,7 +114,10 @@ def command_specs(cli):
 
 def diagnose(workspace, profile_path, profile, offline):
     tools = {tool: shutil.which(tool) for tool in ("ffmpeg", "ffprobe")}
-    packages = {package: installed_version(package) for package in ("yt-dlp", "groq", "faster-whisper", "keyring")}
+    packages = {
+        package: installed_version(package)
+        for package in ("yt-dlp", "groq", "faster-whisper", "keyring", "pydantic", "openai")
+    }
     ffmpeg_ready = all(tools.values())
     return {
         "workspace": str(workspace), "profile": str(profile_path), "python_version": sys.version.split()[0],
@@ -113,6 +126,11 @@ def diagnose(workspace, profile_path, profile, offline):
         "offline": offline or os.environ.get("REEL_OFFLINE", "").lower() in config.TRUE_VALUES,
         "groq_key": config.describe("GROQ_API_KEY", profile),
         "xai_key": config.describe("XAI_API_KEY", profile),
+        "analysis": {
+            "provider": os.environ.get("REEL_ANALYSIS_PROVIDER", "ollama"),
+            "audit_available": packages["pydantic"] is not None,
+            "openai_key": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+        },
     }, int(not ffmpeg_ready)
 
 
@@ -170,6 +188,16 @@ def dispatch(args, profile_path, profile):
                 payload, status = batch.run_batch(workspace, path, settings)
                 return {key: value for key, value in payload.items() if key != "items"}, status
         return storage.ingest(workspace, source, settings, args.refresh), 0
+    if args.command == "audit":
+        from . import audit
+
+        if not re.fullmatch(r"[\w -]{1,48}", args.language):
+            raise ReelError("invalid_language", "Supply a report language such as English or Hindi.")
+        analyzer, details = audit.analyzer_from_environment()
+        return audit.run(
+            workspace, args.source, storage.settings(args.offline), analyzer, details, mode=args.mode,
+            language=args.language, caption=args.caption, max_images=args.max_images, refresh=args.refresh,
+        ), 0
     if args.command == "report":
         if args.compare_evidence and not args.compare:
             raise ReelError("invalid_arguments", "--compare-evidence requires --compare.")
@@ -223,7 +251,7 @@ def main(argv=None):
             if args.command == "config":
                 payload, status = config.run(profile_path, profile, args), 0
             else:
-                load_secret = args.command == "ingest" or (args.command == "batch" and not args.dry_run)
+                load_secret = args.command in {"ingest", "audit"} or (args.command == "batch" and not args.dry_run)
                 with config.applied(profile_path, profile, load_secret=load_secret, offline=args.offline):
                     payload, status = dispatch(args, profile_path, profile)
     except (ReelError, OSError, ValueError, sqlite3.Error) as error:

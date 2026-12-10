@@ -16,6 +16,9 @@ services:
       REEL_MCP_PUBLIC_URL: ${REEL_MCP_PUBLIC_URL:?Set the Tailscale HTTPS origin}
       REEL_STT_PROVIDER: ${REEL_MCP_STT_PROVIDER:-local}
       XAI_API_KEY: ${XAI_API_KEY:-}
+      REEL_MCP_INBOX_DELAY: ${REEL_MCP_INBOX_DELAY:-1800}
+      REEL_MCP_INBOX_KIND: ${REEL_MCP_INBOX_KIND:-content}
+      REEL_MCP_INBOX_LANGUAGE: ${REEL_MCP_INBOX_LANGUAGE:-English}
     ports:
       - "127.0.0.1:8787:8787"
     volumes:

@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from hmac import compare_digest, digest
+import json
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,7 @@ from .common import ReelError, failure, integer
 
 LINK_SECONDS = 900
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
+MAX_LINK_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -82,10 +84,21 @@ def create_app(settings, *, analyzer=None):
             settings.analysis_key, settings.model,
         )
     use_local_stt = local and os.environ.get("REEL_STT_PROVIDER") != "xai"
-    jobs = ReportJobs(settings.root, analyzer, local_transcription=use_local_stt)
+    delay = integer(os.environ.get("REEL_MCP_INBOX_DELAY", "1800"), "REEL_MCP_INBOX_DELAY", 0, 7 * 86400)
+    kind = os.environ.get("REEL_MCP_INBOX_KIND", "content")
+    language = os.environ.get("REEL_MCP_INBOX_LANGUAGE", "English")
+    if kind not in {"content", "audit"} or not re.fullmatch(r"[\w -]{1,48}", language):
+        raise ReelError("invalid_inbox_setting", "Use content or audit for REEL_MCP_INBOX_KIND and a plain language name.")
+    jobs = ReportJobs(
+        settings.root, analyzer, local_transcription=use_local_stt, inbox_delay=delay or None,
+        inbox_kind=kind, inbox_language=language,
+    )
     mcp = MCPServer(
         "Reel Research", log_level="WARNING",
-        instructions="Submit an authorized reel report and retrieve its private download when the job completes.",
+        instructions=(
+            "Submit authorized reels for a content report or a hook audit, check the shared-link inbox, "
+            "and retrieve a private download when a job completes."
+        ),
     )
 
     @mcp.tool()
@@ -96,6 +109,38 @@ def create_app(settings, *, analyzer=None):
         """Queue a content report for authorized Instagram links, an Instagram export, or uploaded MP4 IDs."""
         try:
             return jobs.enqueue(jobs.inputs(urls, export_html, upload_ids), report_language)
+        except ReelError as error:
+            return failure(error)
+
+    @mcp.tool()
+    def submit_audit(
+        urls: list[str] | None = None, export_html: str | None = None,
+        upload_ids: list[str] | None = None, report_language: str = "English",
+    ) -> dict:
+        """Queue hook, editing and spoken/visual alignment audits for authorized reels or uploaded MP4 IDs."""
+        try:
+            return jobs.enqueue(jobs.inputs(urls, export_html, upload_ids), report_language, "audit")
+        except ReelError as error:
+            return failure(error)
+
+    @mcp.tool()
+    def inbox_status() -> dict:
+        """Show how many shared links wait in the inbox and which jobs recent inbox links went into."""
+        return jobs.inbox_status()
+
+    @mcp.tool()
+    def flush_inbox(report_language: str | None = None, kind: str | None = None) -> dict:
+        """Queue the pending shared links now as one content or audit job."""
+        try:
+            return jobs.flush_inbox(report_language, kind)
+        except ReelError as error:
+            return failure(error)
+
+    @mcp.tool()
+    def list_reports(limit: int = 10) -> dict:
+        """List recent report jobs, newest first. Use get_report for a download link."""
+        try:
+            return jobs.recent(integer(limit, "limit", 1, 50))
         except ReelError as error:
             return failure(error)
 
@@ -164,6 +209,36 @@ def create_app(settings, *, analyzer=None):
             staged.unlink(missing_ok=True)
         return JSONResponse({"upload_id": upload_id}, status_code=201)
 
+    async def links(request):
+        kind = request.headers.get("content-type", "").split(";", 1)[0].strip()
+        body = b""
+        try:
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_LINK_BYTES:
+                    return JSONResponse({"error": "Send at most 64 KiB of shared text."}, status_code=413)
+        except ClientDisconnect:
+            return JSONResponse({"error": "The request was interrupted."}, status_code=400)
+        try:
+            text = body.decode("utf-8")
+            if kind == "application/json":
+                data = json.loads(text)
+                if not isinstance(data, dict):
+                    raise ValueError
+                parts = [data.get("text") or "", *(data.get("urls") or [])]
+                if not all(isinstance(part, str) for part in parts):
+                    raise ValueError
+                text = "\n".join(parts)
+            elif kind not in {"text/plain", "text/uri-list", ""}:
+                return JSONResponse({"error": "Send text/plain or JSON with text or urls."}, status_code=415)
+        except ValueError:
+            return JSONResponse({"error": "Send UTF-8 text/plain or JSON with text or urls."}, status_code=400)
+        try:
+            result = jobs.add_links(text)
+        except ReelError as error:
+            return JSONResponse(failure(error), status_code=422)
+        return JSONResponse(result, status_code=202)
+
     async def download(request):
         job_id = request.path_params["job_id"]
         expires = request.query_params.get("expires", "")
@@ -197,6 +272,7 @@ def create_app(settings, *, analyzer=None):
         lifespan=lifespan, middleware=[Middleware(BaseHTTPMiddleware, dispatch=require_auth)],
         routes=[
             Route("/healthz", health), Route("/uploads", upload, methods=["POST"]),
+            Route("/links", links, methods=["POST"]),
             Route("/reports/{job_id}", download), Mount("/", transport),
         ],
     )
@@ -206,11 +282,12 @@ def main():
     try:
         settings = CloudSettings.from_environment()
         port = integer(os.environ.get("PORT", "8787"), "PORT", 1, 65535)
+        app = create_app(settings)
     except (ReelError, ValueError) as error:
         print(failure(error)["error"]["message"], file=sys.stderr)
         return 1
     uvicorn.run(
-        create_app(settings), host=os.environ.get("REEL_MCP_HOST", "127.0.0.1"), port=port, access_log=False,
+        app, host=os.environ.get("REEL_MCP_HOST", "127.0.0.1"), port=port, access_log=False,
     )
     return 0
 

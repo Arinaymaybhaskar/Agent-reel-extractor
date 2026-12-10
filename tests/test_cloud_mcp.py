@@ -225,7 +225,9 @@ class CloudMCPTests(unittest.TestCase):
                     return json.loads(response["content"][0]["text"])
 
                 listing = rpc("tools/list", {})
-                self.assertEqual({tool["name"] for tool in listing["tools"]}, {"submit_report", "get_report"})
+                self.assertEqual({tool["name"] for tool in listing["tools"]}, {
+                    "submit_report", "submit_audit", "get_report", "list_reports", "inbox_status", "flush_inbox",
+                })
                 denied = call("submit_report", urls=["file:///private.mp4"])
                 self.assertEqual(denied["error"]["code"], "unsupported_url")
                 submission = call("submit_report", export_html=(
@@ -260,3 +262,32 @@ class CloudMCPTests(unittest.TestCase):
                 self.assertIn("1.12 s", body)
                 self.assertIn("Set the gap to 16 px.", body)
                 self.assertNotIn("unrelated message", body)
+
+
+@unittest.skipUnless(CLOUD_AVAILABLE, "Install the cloud extra to test the MCP service.")
+class LinkInboxRouteTests(unittest.TestCase):
+    def test_share_sheet_text_and_json_reach_the_inbox_only_with_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = "test-token-for-the-private-link-inbox"
+            settings = cloud_mcp.CloudSettings(
+                Path(tmp), "https://reels.example.test", token, "", analysis_provider="ollama",
+            )
+            auth = {"Authorization": f"Bearer {token}"}
+            with patch.dict(os.environ, {"REEL_MCP_INBOX_DELAY": "0"}):
+                app = cloud_mcp.create_app(settings, analyzer=object())
+            with TestClient(app, base_url=settings.public_url) as client:
+                shared = "Watch https://www.instagram.com/reel/Shared1/?igsh=abc"
+                self.assertEqual(client.post("/links", content=shared).status_code, 401)
+                response = client.post("/links", content=shared, headers={**auth, "Content-Type": "text/plain"})
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertEqual((response.json()["added"], response.json()["pending"]), (1, 1))
+                response = client.post("/links", headers=auth, json={
+                    "text": "", "urls": ["https://instagram.com/reel/Shared1/", "https://www.instagram.com/p/Post2/"],
+                })
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertEqual((response.json()["added"], response.json()["already_received"]), (1, 1))
+                rejected = client.post("/links", headers=auth, json={"urls": ["https://example.com/reel/x/"]})
+                self.assertEqual(rejected.status_code, 422)
+                self.assertEqual(rejected.json()["error"]["code"], "no_instagram_links")
+                self.assertEqual(client.post("/links", headers={**auth, "Content-Type": "image/png"},
+                                             content=b"x").status_code, 415)
